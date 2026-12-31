@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>وكيل Gemini</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a22; --panel2:#1d2230; --line:#2a3142;
+    --text:#e7ebf3; --muted:#8b95a9; --accent:#5b8cff; --accent2:#7dd3a0;
+    --err:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:"Segoe UI","Noto Sans Arabic","Tahoma",system-ui,sans-serif;
+    display:flex; flex-direction:column;
+  }
+  header{
+    display:flex; align-items:center; gap:10px;
+    padding:12px 16px; background:var(--panel); border-bottom:1px solid var(--line);
+    position:sticky; top:0; z-index:5;
+  }
+  header h1{font-size:16px; margin:0; font-weight:700}
+  header .sub{font-size:12px; color:var(--muted); margin-top:2px}
+  header .spacer{flex:1}
+  button{
+    font:inherit; cursor:pointer; border-radius:10px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); padding:8px 14px;
+  }
+  button:hover{border-color:var(--accent)}
+  button:disabled{opacity:.5; cursor:not-allowed}
+  #messages{
+    flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:14px;
+    width:100%; max-width:860px; margin:0 auto;
+  }
+  .msg{max-width:88%; padding:11px 14px; border-radius:14px; line-height:1.65; white-space:pre-wrap; word-wrap:break-word}
+  .user{align-self:flex-start; background:var(--accent); color:#fff; border-bottom-right-radius:4px}
+  .bot{align-self:flex-end; background:var(--panel2); border:1px solid var(--line); border-bottom-left-radius:4px}
+  .err{align-self:flex-end; background:#2a1717; border:1px solid #5a2a2a; color:#ffb3b3}
+  .empty{color:var(--muted); text-align:center; margin-top:10vh; font-size:14px; line-height:2}
+  details.trace{align-self:flex-end; max-width:88%; font-size:12px; color:var(--muted)}
+  details.trace summary{cursor:pointer; padding:4px 8px; border:1px solid var(--line); border-radius:8px; background:var(--panel)}
+  details.trace .item{margin:8px 0; padding:8px 10px; background:var(--panel); border:1px solid var(--line); border-radius:8px}
+  details.trace pre{margin:4px 0 0; white-space:pre-wrap; word-break:break-word; color:#b9c3d6; font-family:ui-monospace,Menlo,Consolas,monospace; direction:ltr; text-align:left}
+  form{
+    display:flex; gap:10px; padding:12px 16px; background:var(--panel);
+    border-top:1px solid var(--line); position:sticky; bottom:0;
+  }
+  textarea{
+    flex:1; resize:none; min-height:46px; max-height:180px; padding:11px 12px;
+    border-radius:12px; border:1px solid var(--line); background:var(--panel2);
+    color:var(--text); font:inherit; line-height:1.5;
+  }
+  textarea:focus{outline:none; border-color:var(--accent)}
+  #send{padding:0 22px; background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+  footer{font-size:11px; color:var(--muted); text-align:center; padding:6px; background:var(--panel)}
+  .typing{color:var(--muted); font-size:13px; align-self:flex-end; padding:6px 12px}
+  header button{white-space:nowrap; flex-shrink:0}
+  @media (max-width:520px){
+    header{padding:10px 12px}
+    header h1{font-size:15px}
+    header .sub{font-size:11px}
+    #messages{padding:12px}
+    .msg{max-width:94%}
+    details.trace{max-width:94%}
+    #send{padding:0 16px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>وكيل Gemini</h1>
+    <div class="sub" id="modelLine">…</div>
+  </div>
+  <div class="spacer"></div>
+  <button id="reset" title="ابدأ محادثة جديدة">محادثة جديدة</button>
+</header>
+
+<main id="messages">
+  <div class="empty" id="empty">
+    اكتب مهمة، والوكيل ينفّذها بنفسه.<br>
+    لديه صلاحية: تنفيذ أوامر shell، قراءة وكتابة الملفات، البحث في الويب.
+  </div>
+</main>
+
+<form id="form">
+  <textarea id="input" rows="1" placeholder="مثال: افحص المجلد الحالي واكتب لي ملخّصًا عن الملفات…"></textarea>
+  <button id="send" type="submit">إرسال</button>
+</form>
+
+<footer id="stamp">…</footer>
+
+<script>
+(function () {
+  const messagesEl = document.getElementById("messages");
+  const form = document.getElementById("form");
+  const input = document.getElementById("input");
+  const sendBtn = document.getElementById("send");
+  const resetBtn = document.getElementById("reset");
+  const modelLine = document.getElementById("modelLine");
+  const stamp = document.getElementById("stamp");
+  const emptyEl = document.getElementById("empty");
+
+  let sessionId = localStorage.getItem("gemini_agent_session") || "";
+  let busy = false;
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function addMessage(role, text) {
+    if (emptyEl) emptyEl.remove();
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    return div;
+  }
+
+  function addTrace(trace) {
+    if (!trace || !trace.length) return;
+    const det = document.createElement("details");
+    det.className = "trace";
+    const sum = document.createElement("summary");
+    sum.textContent = "الأدوات المستخدمة (" + trace.length + ")";
+    det.appendChild(sum);
+    trace.forEach(t => {
+      const item = document.createElement("div");
+      item.className = "item";
+      item.textContent = t.tool + "(" + JSON.stringify(t.args).slice(0, 200) + ")";
+      const pre = document.createElement("pre");
+      const out = String(t.result || "");
+      pre.textContent = out.length > 1500 ? out.slice(0, 1500) + "\n…" : out;
+      item.appendChild(pre);
+      det.appendChild(item);
+    });
+    messagesEl.appendChild(det);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function setBusy(state) {
+    busy = state;
+    sendBtn.disabled = state;
+    input.disabled = state;
+  }
+
+  async function send(text) {
+    addMessage("user", text);
+    setBusy(true);
+    const typing = document.createElement("div");
+    typing.className = "typing";
+    typing.textContent = "الوكيل يعمل…";
+    messagesEl.appendChild(typing);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, message: text })
+      });
+      const data = await res.json().catch(() => ({ error: "رد غير صالح من الخادم (HTTP " + res.status + ")" }));
+      typing.remove();
+      if (data.session_id) {
+        sessionId = data.session_id;
+        localStorage.setItem("gemini_agent_session", sessionId);
+      }
+      if (!res.ok || data.error) {
+        addMessage("err", "خطأ: " + (data.error || ("HTTP " + res.status)));
+      } else {
+        addTrace(data.trace);
+        addMessage("bot", data.reply || "(رد فارغ)");
+      }
+    } catch (e) {
+      typing.remove();
+      addMessage("err", "فشل الاتصال بالخادم: " + e.message);
+    } finally {
+      setBusy(false);
+      input.focus();
+    }
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (busy) return;
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    input.style.height = "auto";
+    send(text);
+  });
+
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  input.addEventListener("input", function () {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 180) + "px";
+  });
+
+  resetBtn.addEventListener("click", async function () {
+    if (busy) return;
+    try {
+      await fetch("/api/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId })
+      });
+    } catch (e) { /* ignore */ }
+    sessionId = "";
+    localStorage.removeItem("gemini_agent_session");
+    messagesEl.innerHTML = '<div class="empty" id="empty">محادثة جديدة. اكتب مهمتك.</div>';
+    input.focus();
+  });
+
+  fetch("/api/health").then(r => r.json()).then(h => {
+    modelLine.textContent = "المزوّد: " + h.provider + " · " + h.model + " · مجلد العمل: " + h.workspace;
+    stamp.textContent = "الإصدار " + h.version + (h.provider === "none" ? " · ⚠ لا يوجد مزوّد جاهز — راجع README" : "");
+    if (h.provider === "none") stamp.title = h.error;
+  }).catch(() => {
+    stamp.textContent = "تعذّر قراءة حالة الخادم";
+  });
+
+  input.focus();
+})();
+</script>
+</body>
+</html>
